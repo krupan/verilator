@@ -1102,6 +1102,7 @@ static constexpr bool validateArgsDescriptor(const char* descrp) {
     macro(SCHED_EVALUATE,                     "evaluate",               false,  CLEAN,  false,      "") \
     macro(SCHED_EVALUATION,                   "evaluation",             false,  CLEAN,  AWAITABLE,  "rrrr") \
     macro(SCHED_REACTIVE,                     "reactive",               false,  CLEAN,  AWAITABLE,  "rrr") \
+    macro(SCHED_EVALUATION_CLASS_ONLY,        "evaluationClassOnly",    false,  CLEAN,  AWAITABLE,  "rrrr") \
     macro(SCHED_RESUME,                       "resume",                 false,  CLEAN,  false,      "TODO") \
     macro(SCHED_RESUME_REACTIVE,              "resumeReactive",         false,  CLEAN,  false,      "") \
     macro(SCHED_RESUME_ZERO_DELAY,            "resumeZeroDelay",        false,  CLEAN,  false,      "") \

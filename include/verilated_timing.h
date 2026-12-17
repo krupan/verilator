@@ -413,7 +413,9 @@ class VlDynamicTriggerScheduler final {
 
     // MEMBERS
     bool m_anyTriggered = false;  // If true, at least one trigger was set
+    uint64_t m_classWriteEpoch = 0;  // Last seen class member write epoch
     VlCoroutineVec m_suspended;  // Suspended coroutines awaiting trigger evaluation
+    VlCoroutineVec m_suspendedClassOnly;  // Suspended coroutines waiting for class member writes
     VlCoroutineVec m_evaluated;  // Coroutines currently being evaluated (for evaluate())
     VlCoroutineVec m_triggered;  // Coroutines whose triggers were set, and are awaiting resumption
 
@@ -449,6 +451,13 @@ public:
         VL_DEBUG_IF(VL_DBG_MSGF("         Suspending process waiting for %s at %s:%d\n",
                                 eventDescription, filename, lineno););
         return awaitable(process, m_suspended, filename, lineno);
+    }
+    // Used by coroutines whose trigger only depends on class member fields
+    auto evaluationClassOnly(VlProcessRef process, const char* eventDescription,
+                             const char* filename, int lineno) {
+        VL_DEBUG_IF(VL_DBG_MSGF("         Suspending process waiting for %s at %s:%d\n",
+                                eventDescription, filename, lineno););
+        return awaitable(process, m_suspendedClassOnly, filename, lineno);
     }
     // Used by coroutines for co_awaiting the resumption step (in 'act' eval)
     auto resumption(VlProcessRef process, const char* eventDescription, const char* filename,

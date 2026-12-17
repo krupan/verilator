@@ -665,6 +665,20 @@ public:
     }
 
     void visit(AstNodeAssign* nodep) override {
+        if (nodep->lhsp()->exists([](AstNode* const subnodep) {
+                const AstVar* varp = nullptr;
+                if (const AstNodeVarRef* const varRefp = VN_CAST(subnodep, NodeVarRef)) {
+                    varp = varRefp->varp();
+                } else if (const AstMemberRef* const memberRefp
+                           = VN_CAST(subnodep, MemberRef)) {
+                    varp = memberRefp->varp();
+                }
+                if (!varp) return false;
+                return varp->isClassMember()
+                       || VN_IS(varp->dtypep()->skipRefp(), ClassRefDType);
+            })) {
+            puts("VL_CLASS_MEMBER_WRITTEN();\n");
+        }
         if (AstCReset* const resetp = VN_CAST(nodep->rhsp(), CReset)) {
             // TODO get rid of emitVarReset and instead let AstNodeAssign understand how to init
             // anything

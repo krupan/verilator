@@ -540,8 +540,11 @@ class TimingControlVisitor final : public VNVisitor {
     //                                                                   committed
     //  AstSenTree::user2()                             -> AstCExpr*.    Debug info passed to the
     //                                                                   timing schedulers
+    //  AstSenTree::user3()                             -> bool.         True if wait condition only
+    //                                                                   depends on class members
     // const VNUser1InUse m_user1InUse;      (Allocated for use in SuspendableVisitor)
     // const VNUser2InUse m_user2InUse;      (Allocated for use in SuspendableVisitor)
+    const VNUser3InUse m_user3InUse;
 
     // STATE
     // Current context
@@ -747,6 +750,74 @@ class TimingControlVisitor final : public VNVisitor {
             }
             return !nodep->isPure();
         });
+    }
+    // Returns true if the expression only reads simple class member fields
+    static bool isClassOnlyWaitVar(const AstVar* const varp) {
+        if (!varp) return false;
+        const AstNodeDType* const dtypep = varp->dtypep()->skipRefp();
+        return VN_IS(dtypep, ClassRefDType)
+               || (varp->isClassMember() && dtypep->isIntegralOrPacked());
+    }
+    static void addClassOnlyWaitTemps(AstNode* const nodep,
+                                      std::vector<const AstVar*>& temps) {
+        if (const AstNodeVarRef* const varRefp = VN_CAST(nodep, NodeVarRef)) {
+            const AstVar* const varp = varRefp->varp();
+            if (varp && varRefp->access().isWriteOrRW() && varp->isTemp()
+                && varp->isInternal()) {
+                temps.push_back(varp);
+            }
+        }
+        for (AstNode* const op : {nodep->op1p(), nodep->op2p(), nodep->op3p(),
+                                  nodep->op4p()}) {
+            for (AstNode* subnodep = op; subnodep; subnodep = subnodep->nextp()) {
+                addClassOnlyWaitTemps(subnodep, temps);
+            }
+        }
+    }
+    bool isClassOnlyWaitExpr(AstNode* const nodep, std::vector<const AstVar*>& temps,
+                             bool& hasClassMember) const {
+        if (const AstNodeVarRef* const varRefp = VN_CAST(nodep, NodeVarRef)) {
+            const AstVar* const varp = varRefp->varp();
+            if (isClassOnlyWaitVar(varp)) {
+                hasClassMember = true;
+                return true;
+            }
+            return varp && std::find(temps.begin(), temps.end(), varp) != temps.end();
+        }
+        if (const AstMemberRef* const memberRefp = VN_CAST(nodep, MemberRef)) {
+            if (!isClassOnlyWaitVar(memberRefp->varp())) return false;
+            hasClassMember = true;
+        } else if (const AstExprStmt* const exprStmtp = VN_CAST(nodep, ExprStmt)) {
+            for (AstNode* stmtp = exprStmtp->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
+                addClassOnlyWaitTemps(stmtp, temps);
+            }
+        } else if (const AstCMethodCall* const callp = VN_CAST(nodep, CMethodCall)) {
+            if (!callp->funcp() || !callp->funcp()->isMethod()
+                || callp->funcp()->isStatic()) {
+                return false;
+            }
+        } else if (const AstNodeFTaskRef* const callp = VN_CAST(nodep, NodeFTaskRef)) {
+            if (!callp->taskp() || !callp->taskp()->classMethod()) return false;
+        } else if (nodep->isSystemFunc() || VN_IS(nodep, NodeCCall)
+                   || VN_IS(nodep, CMethodHard)) {
+            return false;
+        } else if (VN_IS(nodep, StmtExpr)) {
+            // Lifted call statement, check its expression below
+        } else if (!nodep->isPure()) {
+            return false;
+        }
+        for (AstNode* const op : {nodep->op1p(), nodep->op2p(), nodep->op3p(),
+                                  nodep->op4p()}) {
+            for (AstNode* subnodep = op; subnodep; subnodep = subnodep->nextp()) {
+                if (!isClassOnlyWaitExpr(subnodep, temps, hasClassMember)) return false;
+            }
+        }
+        return true;
+    }
+    bool isClassOnlyWaitExpr(AstNode* const nodep) const {
+        bool hasClassMember = false;
+        std::vector<const AstVar*> temps;
+        return isClassOnlyWaitExpr(nodep, temps, hasClassMember) && hasClassMember;
     }
     // Creates a trigger scheduler variable
     AstVarScope* getCreateTriggerSchedulerp(AstSenTree* const sentreep) {
@@ -1275,9 +1346,12 @@ class TimingControlVisitor final : public VNVisitor {
                                               new AstConst{flp, AstConst::BitFalse{}}};
             // Await the eval step with the dynamic trigger scheduler. First, create the method
             // call
+            const VCMethod evalMethod = nodep->sentreep()->user3()
+                                             ? VCMethod::SCHED_EVALUATION_CLASS_ONLY
+                                             : VCMethod::SCHED_EVALUATION;
             auto* const evalMethodp = new AstCMethodHard{
                 flp, new AstVarRef{flp, getCreateDynamicTriggerScheduler(), VAccess::WRITE},
-                VCMethod::SCHED_EVALUATION};
+                evalMethod};
             evalMethodp->dtypeSetVoid();
             addProcessInfo(evalMethodp);
             auto* const sentreep = nodep->sentreep();
@@ -1557,12 +1631,14 @@ class TimingControlVisitor final : public VNVisitor {
             // Put the event control in an if so we only wait if the condition isn't met already
             AstNodeExpr* const senCondp = condp->cloneTree(false);
             UASSERT_OBJ(m_senExprBuilderp, nodep, "No SenExprBuilder for this scope");
+            const bool classOnly = isClassOnlyWaitExpr(condp);
             AstNodeExpr* const initialCondp = m_senExprBuilderp->guardExpr(condp);
+            AstSenTree* const senTreep
+                = new AstSenTree{flp, new AstSenItem{flp, VEdgeType::ET_TRUE, senCondp}};
+            if (classOnly) senTreep->user3(true);
             auto* const ifp = new AstIf{
                 flp, new AstLogNot{flp, initialCondp},
-                new AstEventControl{
-                    flp, new AstSenTree{flp, new AstSenItem{flp, VEdgeType::ET_TRUE, senCondp}},
-                    flushp}};
+                new AstEventControl{flp, senTreep, flushp}};
             if (stmtsp) AstNode::addNext<AstNode, AstNode>(ifp, stmtsp);
             nodep->replaceWith(ifp);
         } else {

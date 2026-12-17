@@ -1151,6 +1151,7 @@ class Verilated final {
         // Fast path
         VerilatedContext* t_contextp = nullptr;  // Thread's context
         uint32_t t_mtaskId = 0;  // mtask# executing on this thread
+        uint64_t t_classMemberWriteEpoch = 1;  // Epoch incremented on class member writes
         // Messages maybe pending on thread, needs end-of-eval calls
         uint32_t t_endOfEvalReqd = 0;
         const VerilatedScope* t_dpiScopep = nullptr;  // DPI context scope
@@ -1366,6 +1367,11 @@ public:
     // Per thread, so no need to be in VerilatedContext
     static uint32_t mtaskId() VL_MT_SAFE { return t_s.t_mtaskId; }
     static void mtaskId(uint32_t id) VL_MT_SAFE { t_s.t_mtaskId = id; }
+    // Internal: Track writes to class members for dynamic wait evaluation
+    static uint64_t classMemberWriteEpoch() VL_MT_SAFE {
+        return t_s.t_classMemberWriteEpoch;
+    }
+    static void classMemberWritten() VL_MT_SAFE { ++t_s.t_classMemberWriteEpoch; }
     static void endOfEvalReqdInc() VL_MT_SAFE { ++t_s.t_endOfEvalReqd; }
     static void endOfEvalReqdDec() VL_MT_SAFE { --t_s.t_endOfEvalReqd; }
 

@@ -303,15 +303,30 @@ bool VlDynamicTriggerScheduler::evaluate() {
     if (VL_UNLIKELY(Verilated::threadContextp()->gotFinish())) {
         m_anyTriggered = false;
         m_suspended.clear();
+        m_suspendedClassOnly.clear();
         m_evaluated.clear();
         m_triggered.clear();
         return false;
     }
     m_anyTriggered = false;
     VL_DEBUG_IF(dump(););
-    std::swap(m_suspended, m_evaluated);
-    for (auto& coro : m_evaluated) coro.resume();
-    m_evaluated.clear();
+    if (!m_suspended.empty()) {
+        std::swap(m_suspended, m_evaluated);
+        for (auto& coro : m_evaluated) coro.resume();
+        m_evaluated.clear();
+    }
+    const uint64_t classWriteEpoch = Verilated::classMemberWriteEpoch();
+    if (classWriteEpoch != m_classWriteEpoch) {
+        m_classWriteEpoch = classWriteEpoch;
+        if (!m_suspendedClassOnly.empty()) {
+            std::swap(m_suspendedClassOnly, m_evaluated);
+            for (auto& coro : m_evaluated) coro.resume();
+            m_evaluated.clear();
+            // Ignore writes performed while evaluating class-only wait conditions, as they
+            // should not retrigger those same waits on the next evaluation
+            m_classWriteEpoch = Verilated::classMemberWriteEpoch();
+        }
+    }
     return m_anyTriggered;
 }
 
@@ -331,10 +346,15 @@ void VlDynamicTriggerScheduler::resume() {
 
 #ifdef VL_DEBUG
 void VlDynamicTriggerScheduler::dump() const {
-    if (m_suspended.empty()) {
+    if (m_suspended.empty() && m_suspendedClassOnly.empty()) {
         VL_DBG_MSGF("         No suspended processes waiting for dynamic trigger evaluation\n");
     } else {
         for (const auto& susp : m_suspended) {
+            VL_DBG_MSGF("         Suspended processes waiting for dynamic trigger evaluation:\n");
+            VL_DBG_MSGF("           - ");
+            susp.dump();
+        }
+        for (const auto& susp : m_suspendedClassOnly) {
             VL_DBG_MSGF("         Suspended processes waiting for dynamic trigger evaluation:\n");
             VL_DBG_MSGF("           - ");
             susp.dump();
