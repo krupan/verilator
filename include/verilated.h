@@ -1368,9 +1368,7 @@ public:
     static uint32_t mtaskId() VL_MT_SAFE { return t_s.t_mtaskId; }
     static void mtaskId(uint32_t id) VL_MT_SAFE { t_s.t_mtaskId = id; }
     // Internal: Track writes to class members for dynamic wait evaluation
-    static uint64_t classMemberWriteEpoch() VL_MT_SAFE {
-        return t_s.t_classMemberWriteEpoch;
-    }
+    static uint64_t classMemberWriteEpoch() VL_MT_SAFE { return t_s.t_classMemberWriteEpoch; }
     static void classMemberWritten() VL_MT_SAFE { ++t_s.t_classMemberWriteEpoch; }
     static void endOfEvalReqdInc() VL_MT_SAFE { ++t_s.t_endOfEvalReqd; }
     static void endOfEvalReqdDec() VL_MT_SAFE { --t_s.t_endOfEvalReqd; }

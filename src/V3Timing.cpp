@@ -540,7 +540,8 @@ class TimingControlVisitor final : public VNVisitor {
     //                                                                   committed
     //  AstSenTree::user2()                             -> AstCExpr*.    Debug info passed to the
     //                                                                   timing schedulers
-    //  AstSenTree::user3()                             -> bool.         True if wait condition only
+    //  AstSenTree::user3()                             -> bool.         True if wait condition
+    //  only
     //                                                                   depends on class members
     // const VNUser1InUse m_user1InUse;      (Allocated for use in SuspendableVisitor)
     // const VNUser2InUse m_user2InUse;      (Allocated for use in SuspendableVisitor)
@@ -758,17 +759,14 @@ class TimingControlVisitor final : public VNVisitor {
         return VN_IS(dtypep, ClassRefDType)
                || (varp->isClassMember() && dtypep->isIntegralOrPacked());
     }
-    static void addClassOnlyWaitTemps(AstNode* const nodep,
-                                      std::vector<const AstVar*>& temps) {
+    static void addClassOnlyWaitTemps(AstNode* const nodep, std::vector<const AstVar*>& temps) {
         if (const AstNodeVarRef* const varRefp = VN_CAST(nodep, NodeVarRef)) {
             const AstVar* const varp = varRefp->varp();
-            if (varp && varRefp->access().isWriteOrRW() && varp->isTemp()
-                && varp->isInternal()) {
+            if (varp && varRefp->access().isWriteOrRW() && varp->isTemp() && varp->isInternal()) {
                 temps.push_back(varp);
             }
         }
-        for (AstNode* const op : {nodep->op1p(), nodep->op2p(), nodep->op3p(),
-                                  nodep->op4p()}) {
+        for (AstNode* const op : {nodep->op1p(), nodep->op2p(), nodep->op3p(), nodep->op4p()}) {
             for (AstNode* subnodep = op; subnodep; subnodep = subnodep->nextp()) {
                 addClassOnlyWaitTemps(subnodep, temps);
             }
@@ -792,22 +790,19 @@ class TimingControlVisitor final : public VNVisitor {
                 addClassOnlyWaitTemps(stmtp, temps);
             }
         } else if (const AstCMethodCall* const callp = VN_CAST(nodep, CMethodCall)) {
-            if (!callp->funcp() || !callp->funcp()->isMethod()
-                || callp->funcp()->isStatic()) {
+            if (!callp->funcp() || !callp->funcp()->isMethod() || callp->funcp()->isStatic()) {
                 return false;
             }
         } else if (const AstNodeFTaskRef* const callp = VN_CAST(nodep, NodeFTaskRef)) {
             if (!callp->taskp() || !callp->taskp()->classMethod()) return false;
-        } else if (nodep->isSystemFunc() || VN_IS(nodep, NodeCCall)
-                   || VN_IS(nodep, CMethodHard)) {
+        } else if (nodep->isSystemFunc() || VN_IS(nodep, NodeCCall) || VN_IS(nodep, CMethodHard)) {
             return false;
         } else if (VN_IS(nodep, StmtExpr)) {
             // Lifted call statement, check its expression below
         } else if (!nodep->isPure()) {
             return false;
         }
-        for (AstNode* const op : {nodep->op1p(), nodep->op2p(), nodep->op3p(),
-                                  nodep->op4p()}) {
+        for (AstNode* const op : {nodep->op1p(), nodep->op2p(), nodep->op3p(), nodep->op4p()}) {
             for (AstNode* subnodep = op; subnodep; subnodep = subnodep->nextp()) {
                 if (!isClassOnlyWaitExpr(subnodep, temps, hasClassMember)) return false;
             }
@@ -1347,8 +1342,8 @@ class TimingControlVisitor final : public VNVisitor {
             // Await the eval step with the dynamic trigger scheduler. First, create the method
             // call
             const VCMethod evalMethod = nodep->sentreep()->user3()
-                                             ? VCMethod::SCHED_EVALUATION_CLASS_ONLY
-                                             : VCMethod::SCHED_EVALUATION;
+                                            ? VCMethod::SCHED_EVALUATION_CLASS_ONLY
+                                            : VCMethod::SCHED_EVALUATION;
             auto* const evalMethodp = new AstCMethodHard{
                 flp, new AstVarRef{flp, getCreateDynamicTriggerScheduler(), VAccess::WRITE},
                 evalMethod};
@@ -1636,9 +1631,8 @@ class TimingControlVisitor final : public VNVisitor {
             AstSenTree* const senTreep
                 = new AstSenTree{flp, new AstSenItem{flp, VEdgeType::ET_TRUE, senCondp}};
             if (classOnly) senTreep->user3(true);
-            auto* const ifp = new AstIf{
-                flp, new AstLogNot{flp, initialCondp},
-                new AstEventControl{flp, senTreep, flushp}};
+            auto* const ifp = new AstIf{flp, new AstLogNot{flp, initialCondp},
+                                        new AstEventControl{flp, senTreep, flushp}};
             if (stmtsp) AstNode::addNext<AstNode, AstNode>(ifp, stmtsp);
             nodep->replaceWith(ifp);
         } else {
