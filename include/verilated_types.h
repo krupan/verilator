@@ -2521,6 +2521,7 @@ class VlClass VL_NOT_FINAL : public VlDeletable {
     // MEMBERS
     std::atomic<size_t> m_counter{1};  // Reference count for this object
     VlDeleter* m_deleterp = nullptr;  // The deleter that will delete this object
+    uint64_t m_waitEpoch = 0;  // Incremented when a member of this object is written
 
     // METHODS
     // Atomically increments the reference counter
@@ -2542,6 +2543,8 @@ public:
     // Polymorphic shallow clone. Overridden in each generated concrete class.
     virtual VlClass* clone() const { return nullptr; }
     // METHODS
+    void memberWritten() { ++m_waitEpoch; }
+    uint64_t waitEpoch() const { return m_waitEpoch; }
     size_t refCount() const VL_MT_SAFE { return m_counter; }
     virtual const char* typeName() const { return "VlClass"; }
     virtual std::string to_string() const { return ""; }
@@ -2734,6 +2737,29 @@ public:
     };
 };
 
+class VlClassWatch final {
+    // TYPES
+    using WatchVec = std::vector<VlClassRef<VlClass>>;
+
+    // METHODS
+    static WatchVec*& watchp() {
+        static thread_local WatchVec* watchp = nullptr;
+        return watchp;
+    }
+
+public:
+    static void begin(WatchVec& watches) { watchp() = &watches; }
+    static void end() { watchp() = nullptr; }
+    static void record(const VlClass* objp) {
+        if (VL_LIKELY(!watchp()) || !objp) return;
+        WatchVec& watches = *watchp();
+        for (const VlClassRef<VlClass>& ref : watches) {
+            if (ref.operator->() == objp) return;
+        }
+        watches.emplace_back(const_cast<VlClass*>(objp));
+    }
+};
+
 template <typename T_Lhs, typename T_Out>
 inline bool VL_CAST_DYNAMIC(VlClassRef<T_Lhs> in, VlClassRef<T_Out>& outr) {
     if (!in) {
@@ -2822,7 +2848,35 @@ public:
 #define VL_KEEP_THIS \
     VlClassRef<std::remove_pointer<decltype(this)>::type> __Vthisref { this }
 
+template <typename T_Class>
+inline T_Class* vlClassObj(const VlClassRef<T_Class>& ref) {
+    return ref.operator->();
+}
+template <typename T_Class>
+inline T_Class* vlClassObj(T_Class* objp) {
+    return objp;
+}
+inline void vlClassMemberWritten(const VlClass* objp) {
+    if (objp) const_cast<VlClass*>(objp)->memberWritten();
+}
+template <typename T_Class>
+inline T_Class* vlClassReadRef(const VlClassRef<T_Class>& ref) {
+    T_Class* const objp = ref.operator->();
+    VlClassWatch::record(objp);
+    return objp;
+}
+template <typename T_Class>
+inline T_Class* vlClassReadRef(T_Class* objp) {
+    VlClassWatch::record(objp);
+    return objp;
+}
+
 #define VL_CLASS_MEMBER_WRITTEN() Verilated::classMemberWritten()
+#define VL_CLASS_MEMBER_WRITTEN_OBJ(obj) \
+    do { \
+        Verilated::classMemberWritten(); \
+        vlClassMemberWritten(vlClassObj(obj)); \
+    } while (false)
 
 template <typename T>  // T typically of type VlClassRef<x>
 inline T VL_NULL_CHECK(T t, const char* filename, int linenum) {

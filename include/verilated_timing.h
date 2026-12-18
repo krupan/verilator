@@ -410,12 +410,32 @@ public:
 class VlDynamicTriggerScheduler final {
     // TYPES
     using VlCoroutineVec = std::vector<VlCoroutineHandle>;
+    struct ClassWait final {
+        VlCoroutineHandle m_coro;  // Suspended coroutine
+        std::vector<VlClassRef<VlClass>> m_watches;  // Objects read by the wait condition
+        std::vector<uint64_t> m_epochs;  // Epochs of watched objects when suspended
+        uint64_t m_globalEpoch = 0;  // Global class write epoch when suspended
+        bool m_needsEval = true;  // Evaluate once even if no class objects were watched yet
+
+        ClassWait(VlCoroutineHandle&& coro, std::vector<VlClassRef<VlClass>>&& watches,
+                  std::vector<uint64_t>&& epochs, uint64_t globalEpoch, bool needsEval)
+            : m_coro{std::move(coro)}
+            , m_watches{std::move(watches)}
+            , m_epochs{std::move(epochs)}
+            , m_globalEpoch{globalEpoch}
+            , m_needsEval{needsEval} {}
+        ClassWait(ClassWait&&) = default;
+        ClassWait& operator=(ClassWait&&) = default;
+        ClassWait(const ClassWait&) = delete;
+        ClassWait& operator=(const ClassWait&) = delete;
+    };
 
     // MEMBERS
     bool m_anyTriggered = false;  // If true, at least one trigger was set
-    uint64_t m_classWriteEpoch = 0;  // Last seen class member write epoch
+    std::vector<VlClassRef<VlClass>> m_classWatches;  // Objects read during class-only eval
+    bool m_collectingClassWatches = false;  // True while resuming a class-only wait condition
     VlCoroutineVec m_suspended;  // Suspended coroutines awaiting trigger evaluation
-    VlCoroutineVec m_suspendedClassOnly;  // Suspended coroutines waiting for class member writes
+    std::vector<ClassWait> m_suspendedClassOnly;  // Suspended coroutines waiting for class writes
     VlCoroutineVec m_evaluated;  // Coroutines currently being evaluated (for evaluate())
     VlCoroutineVec m_triggered;  // Coroutines whose triggers were set, and are awaiting resumption
 
@@ -457,7 +477,26 @@ public:
                              const char* filename, int lineno) {
         VL_DEBUG_IF(VL_DBG_MSGF("         Suspending process waiting for %s at %s:%d\n",
                                 eventDescription, filename, lineno););
-        return awaitable(process, m_suspendedClassOnly, filename, lineno);
+        struct Awaitable final {
+            VlProcessRef process;  // Data of the suspended process, null if not needed
+            std::vector<ClassWait>& suspended;  // Coros waiting on class writes
+            std::vector<VlClassRef<VlClass>>& watches;  // Objects read in this eval
+            bool& collecting;  // True while evaluating a class-only wait condition
+            VlFileLineDebug fileline;
+
+            bool await_ready() const { return false; }  // Always suspend
+            void await_suspend(std::coroutine_handle<VlPromise> coro) {
+                std::vector<uint64_t> epochs;
+                epochs.reserve(watches.size());
+                for (const VlClassRef<VlClass>& ref : watches) epochs.push_back(ref->waitEpoch());
+                suspended.emplace_back(VlCoroutineHandle{coro, process, fileline},
+                                       std::move(watches), std::move(epochs),
+                                       Verilated::classMemberWriteEpoch(), !collecting);
+            }
+            void await_resume() const {}
+        };
+        return Awaitable{process, m_suspendedClassOnly, m_classWatches, m_collectingClassWatches,
+                         VlFileLineDebug{filename, lineno}};
     }
     // Used by coroutines for co_awaiting the resumption step (in 'act' eval)
     auto resumption(VlProcessRef process, const char* eventDescription, const char* filename,

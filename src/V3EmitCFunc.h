@@ -664,21 +664,61 @@ public:
         puts(")");
     }
 
-    void visit(AstNodeAssign* nodep) override {
-        if (nodep->lhsp()->exists([](AstNode* const subnodep) {
-                const AstVar* varp = nullptr;
-                if (const AstNodeVarRef* const varRefp = VN_CAST(subnodep, NodeVarRef)) {
-                    varp = varRefp->varp();
-                } else if (const AstMemberRef* const memberRefp
-                           = VN_CAST(subnodep, MemberRef)) {
-                    varp = memberRefp->varp();
-                }
-                if (!varp) return false;
-                return varp->isClassMember()
-                       || VN_IS(varp->dtypep()->skipRefp(), ClassRefDType);
-            })) {
-            puts("VL_CLASS_MEMBER_WRITTEN();\n");
+    bool isClassWriteVar(const AstVar* varp) const {
+        return varp->isClassMember() || VN_IS(varp->dtypep()->skipRefp(), ClassRefDType);
+    }
+    bool isInAssignmentLhs(const AstNode* nodep) const {
+        const AstNode* childp = nodep;
+        for (const AstNode* parentp = nodep->backp(); parentp;
+             childp = parentp, parentp = parentp->backp()) {
+            if (const AstNodeAssign* const assignp = VN_CAST(parentp, NodeAssign)) {
+                return assignp->lhsp() == childp;
+            }
+            if (!VN_IS(parentp, NodeExpr)) return false;
         }
+        return false;
+    }
+    void emitClassMemberWritten(const AstNode* lhsp) {
+        const AstNode* targetp = nullptr;
+        lhsp->exists([&](const AstNode* const subnodep) {
+            if (targetp) return true;
+            const AstVar* varp = nullptr;
+            if (const AstNodeVarRef* const varRefp = VN_CAST(subnodep, NodeVarRef)) {
+                varp = varRefp->varp();
+            } else if (const AstMemberRef* const memberRefp = VN_CAST(subnodep, MemberRef)) {
+                varp = memberRefp->varp();
+            }
+            if (varp && isClassWriteVar(varp)) {
+                targetp = subnodep;
+                return true;
+            }
+            return false;
+        });
+        if (!targetp) return;
+        if (const AstMemberRef* const memberRefp = VN_CAST(targetp, MemberRef)) {
+            puts("VL_CLASS_MEMBER_WRITTEN_OBJ(");
+            iterateAndNextConstNull(memberRefp->fromp());
+            puts(");\n");
+            return;
+        }
+        const AstNodeVarRef* const varRefp = VN_AS(targetp, NodeVarRef);
+        if (varRefp->varp()->isClassMember()) {
+            if (!varRefp->selfPointer().isEmpty()) {
+                puts("VL_CLASS_MEMBER_WRITTEN_OBJ(");
+                puts(varRefp->selfPointerProtect(m_useSelfForThis));
+                puts(");\n");
+                return;
+            }
+            if (m_cfuncp && !m_cfuncp->isStatic()) {
+                puts("VL_CLASS_MEMBER_WRITTEN_OBJ(this);\n");
+                return;
+            }
+        }
+        puts("VL_CLASS_MEMBER_WRITTEN();\n");
+    }
+
+    void visit(AstNodeAssign* nodep) override {
+        emitClassMemberWritten(nodep->lhsp());
         if (AstCReset* const resetp = VN_CAST(nodep->rhsp(), CReset)) {
             // TODO get rid of emitVarReset and instead let AstNodeAssign understand how to init
             // anything
@@ -1772,8 +1812,14 @@ public:
         const AstVar* const varp = nodep->varp();
         const bool dereferenceCovergroupRef
             = varp->covergroupRefMember() && nodep->access().isReadOrRW();
+        const bool recordRead
+            = !isInAssignmentLhs(nodep) && nodep->access().isReadOrRW()
+              && (varp->isClassMember() || VN_IS(varp->dtypep()->skipRefp(), ClassRefDType))
+              && VN_IS(nodep->fromp()->dtypep()->skipRefp(), ClassRefDType);
         if (dereferenceCovergroupRef) putnbs(nodep, "(*");
+        if (recordRead) putnbs(nodep, "vlClassReadRef(");
         iterateAndNextConstNull(nodep->fromp());
+        if (recordRead) puts(")");
         putnbs(nodep, "->");
         if (varp->isIfaceRef()) {
             // varp is the __Viftop companion (e.g. "tx__Viftop"); use the
@@ -1982,13 +2028,26 @@ public:
         const AstNodeModule* const varModp = EmitCParentModule::get(varp);
         const bool dereference
             = varp->isIndirect() || (varp->covergroupRefMember() && nodep->access().isReadOrRW());
+        const bool superRef = VN_IS(varModp, Class) && varModp != m_modp;
+        const bool recordRead
+            = !superRef && !isInAssignmentLhs(nodep) && nodep->access().isReadOrRW()
+              && varp->isClassMember()
+              && (!nodep->selfPointer().isEmpty() || (m_cfuncp && !m_cfuncp->isStatic()));
         if (dereference) putns(nodep, "(*");
-        if (VN_IS(varModp, Class) && varModp != m_modp) {
+        if (superRef) {
             // Superclass member reference
             putns(nodep, EmitCUtil::prefixNameProtect(varModp) + "::");
         } else if (varp->isIfaceRef()) {
             putns(nodep, nodep->selfPointerProtect(m_useSelfForThis));
             return;
+        } else if (recordRead) {
+            if (nodep->selfPointer().isEmpty()) {
+                putns(nodep, "vlClassReadRef(this)->");
+            } else {
+                putns(nodep, "vlClassReadRef(");
+                puts(nodep->selfPointerProtect(m_useSelfForThis));
+                puts(")->");
+            }
         } else if (!nodep->selfPointer().isEmpty()) {
             emitDereference(nodep, nodep->selfPointerProtect(m_useSelfForThis));
         }

@@ -315,16 +315,40 @@ bool VlDynamicTriggerScheduler::evaluate() {
         for (auto& coro : m_evaluated) coro.resume();
         m_evaluated.clear();
     }
-    const uint64_t classWriteEpoch = Verilated::classMemberWriteEpoch();
-    if (classWriteEpoch != m_classWriteEpoch) {
-        m_classWriteEpoch = classWriteEpoch;
-        if (!m_suspendedClassOnly.empty()) {
-            std::swap(m_suspendedClassOnly, m_evaluated);
-            for (auto& coro : m_evaluated) coro.resume();
-            m_evaluated.clear();
-            // Ignore writes performed while evaluating class-only wait conditions, as they
-            // should not retrigger those same waits on the next evaluation
-            m_classWriteEpoch = Verilated::classMemberWriteEpoch();
+    if (!m_suspendedClassOnly.empty()) {
+        const uint64_t globalEpoch = Verilated::classMemberWriteEpoch();
+        std::vector<ClassWait> ready;
+        std::vector<ClassWait> waiting;
+        ready.reserve(m_suspendedClassOnly.size());
+        waiting.reserve(m_suspendedClassOnly.size());
+        for (auto& wait : m_suspendedClassOnly) {
+            bool resume = wait.m_needsEval;
+            if (!resume) {
+                if (wait.m_watches.empty()) {
+                    resume = globalEpoch != wait.m_globalEpoch;
+                } else {
+                    for (size_t i = 0; i < wait.m_watches.size(); ++i) {
+                        if (wait.m_watches[i]->waitEpoch() != wait.m_epochs[i]) {
+                            resume = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (resume) {
+                ready.push_back(std::move(wait));
+            } else {
+                waiting.push_back(std::move(wait));
+            }
+        }
+        m_suspendedClassOnly = std::move(waiting);
+        for (auto& wait : ready) {
+            m_classWatches.clear();
+            m_collectingClassWatches = true;
+            VlClassWatch::begin(m_classWatches);
+            wait.m_coro.resume();
+            VlClassWatch::end();
+            m_collectingClassWatches = false;
         }
     }
     return m_anyTriggered;
@@ -357,7 +381,7 @@ void VlDynamicTriggerScheduler::dump() const {
         for (const auto& susp : m_suspendedClassOnly) {
             VL_DBG_MSGF("         Suspended processes waiting for dynamic trigger evaluation:\n");
             VL_DBG_MSGF("           - ");
-            susp.dump();
+            susp.m_coro.dump();
         }
     }
 }
